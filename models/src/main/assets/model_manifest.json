@@ -1,0 +1,57 @@
+{
+
+  "assets": [
+
+    {
+
+      "id": "whisper_base_q5",
+
+      "fileName": "ggml-base-q5_1.bin",
+
+      "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base-q5_1.bin",
+
+      "sha256": "",
+
+      "sizeBytes": 59707625,
+
+      "description": "Whisper base Q5_1 — STT"
+
+    },
+
+    {
+
+      "id": "minilm_onnx",
+
+      "fileName": "model.onnx",
+
+      "url": "https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/resolve/main/onnx/model.onnx",
+
+      "sha256": "",
+
+      "sizeBytes": 90405214,
+
+      "description": "MiniLM L6 v2 ONNX — embeddings"
+
+    },
+
+    {
+
+      "id": "minilm_vocab",
+
+      "fileName": "vocab.txt",
+
+      "url": "https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/resolve/main/vocab.txt",
+
+      "sha256": "",
+
+      "sizeBytes": 231508,
+
+      "description": "MiniLM vocabulary"
+
+    }
+
+  ]
+
+}
+
+

@@ -1,0 +1,28 @@
+*.iml
+.gradle/
+/local.properties
+/.idea/
+.DS_Store
+/build/
+**/build/
+captures/
+.externalNativeBuild/
+.cxx/
+*.apk
+build-log*.txt
+debug-*.log
+*.aab
+*.keystore
+!debug.keystore
+
+# Models and audio (downloaded / recorded)
+/models_cache/
+*.gguf
+*.bin
+*.onnx
+/data/
+*.wav
+!app/src/main/assets/samples/*.wav
+
+# LEAP cache
+leap_models/
