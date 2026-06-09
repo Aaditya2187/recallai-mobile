@@ -4,8 +4,8 @@ data class SummarySection(val heading: String, val items: List<String>, val para
 
 object SummaryFormatter {
     private val knownHeaders = setOf(
-        "conversation overview", "objectives", "key topics discussed",
-        "action items", "decisions made", "one-line takeaway", "high-level summary",
+        "conversation overview", "objectives", "key topics discussed", "key topics",
+        "action items", "decisions made", "one-line takeaway", "takeaway", "high-level summary",
     )
 
     fun parse(raw: String?): List<SummarySection> {

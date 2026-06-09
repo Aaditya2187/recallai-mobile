@@ -9,7 +9,9 @@ import ai.recallai.core.rag.IngestPipeline
 import ai.recallai.core.rag.MemoryEmbeddingIndexer
 import ai.recallai.core.rag.SemanticSearch
 import ai.recallai.core.stt.WhisperEngine
+import ai.recallai.core.store.MemoryStore
 import ai.recallai.core.store.RecallDatabase
+import ai.recallai.benchmark.BenchmarkLog
 import ai.recallai.models.AssetDownloader
 import androidx.room.Room
 import java.io.File
@@ -26,6 +28,7 @@ class RecallApplication : Application() {
             android.util.Log.w("RecallApplication", "libc++_shared early preload skipped", e)
         }
         container = AppContainer(this)
+        BenchmarkLog.init(this)
     }
 }
 
@@ -35,6 +38,7 @@ class AppContainer(app: Application) {
     val db: RecallDatabase = Room.databaseBuilder(context, RecallDatabase::class.java, "recall.db")
         .fallbackToDestructiveMigration()
         .build()
+    val memoryStore = MemoryStore(db)
 
     val whisper = WhisperEngine()
     private var embedder: OnnxMiniLmEmbedder? = null

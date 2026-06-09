@@ -47,6 +47,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import ai.recallai.benchmark.StatEntry
 import ai.recallai.ui.SummarySection
 
 private data class NavTab(val label: String, val icon: String)
@@ -89,10 +90,19 @@ fun RecallApp(viewModel: RecallViewModel) {
     val isAsking by viewModel.isAsking.collectAsState()
     val pendingAskQuery by viewModel.pendingAskQuery.collectAsState()
     val summarizing by viewModel.isSummarizing.collectAsState()
+    val stats by viewModel.stats.collectAsState()
+    val openMemoriesTab by viewModel.openMemoriesTab.collectAsState()
 
     LaunchedEffect(pendingAskQuery) {
         if (pendingAskQuery.isNotBlank()) {
             tab = 3
+        }
+    }
+
+    LaunchedEffect(openMemoriesTab) {
+        if (openMemoriesTab) {
+            tab = 2
+            viewModel.consumeOpenMemoriesTab()
         }
     }
 
@@ -128,8 +138,8 @@ fun RecallApp(viewModel: RecallViewModel) {
 
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 when (tab) {
-                    0 -> SetupScreen(modelsReady, progress, viewModel)
-                    1 -> RecordScreen(viewModel, modelsReady)
+                    0 -> SetupScreen(modelsReady, progress, viewModel, stats)
+                    1 -> RecordScreen(viewModel, modelsReady, status)
                     2 -> MemoriesScreen(
                         memories = memories,
                         detail = memoryDetail,
@@ -157,7 +167,12 @@ fun RecallApp(viewModel: RecallViewModel) {
 }
 
 @Composable
-private fun SetupScreen(ready: Boolean, progress: Float, vm: RecallViewModel) {
+private fun SetupScreen(
+    ready: Boolean,
+    progress: Float,
+    vm: RecallViewModel,
+    stats: List<StatEntry>,
+) {
     var wifiOnly by remember { mutableStateOf(false) }
     val freeGb = vm.freeStorageBytes() / (1024.0 * 1024.0 * 1024.0)
     Column(
@@ -184,24 +199,111 @@ private fun SetupScreen(ready: Boolean, progress: Float, vm: RecallViewModel) {
             }
         }
         Button(onClick = { vm.runWhisperGateTest() }) { Text("Whisper gate test (jfk.wav → logcat)") }
+        Button(onClick = { vm.emitTestMetric() }) { Text("Test metrics (Logcat + stats below)") }
         Text(
             "Tap Ask Neo in the bottom bar to query your memories. LEAP (~1GB) downloads on first ask.",
             color = Color(0xFF64748B),
             style = MaterialTheme.typography.bodySmall,
         )
+        Spacer(Modifier.height(8.dp))
+        StatsPanel(stats, onClear = { vm.clearStats() }, vm = vm)
     }
 }
 
 @Composable
-private fun RecordScreen(vm: RecallViewModel, ready: Boolean) {
+private fun StatsPanel(stats: List<StatEntry>, onClear: () -> Unit, vm: RecallViewModel) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = Color(0xFF1E1B4B)),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+            ) {
+                Text("Performance stats", color = Color(0xFFC4B5FD), style = MaterialTheme.typography.titleSmall)
+                if (stats.isNotEmpty()) {
+                    Button(onClick = onClear) { Text("Clear") }
+                }
+            }
+            Text(
+                "Timings from record, ingest, search, and Ask Neo appear here after you use the app.",
+                color = Color(0xFF64748B),
+                style = MaterialTheme.typography.bodySmall,
+            )
+            if (stats.isEmpty()) {
+                Text(
+                    "No metrics yet. Tap “Test metrics” above, or Record → ingest.",
+                    color = Color(0xFF94A3B8),
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            } else {
+                stats.take(12).forEach { entry ->
+                    Text(
+                        "${entry.formattedTime()} · ${entry.label}",
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelMedium,
+                    )
+                    Text(entry.detail, color = Color(0xFF94A3B8), style = MaterialTheme.typography.bodySmall)
+                }
+            }
+            Text(
+                "Logcat: app = ai.recallai → search box type RecallAI (not RecallAI-Bench)",
+                color = Color(0xFF64748B),
+                style = MaterialTheme.typography.labelSmall,
+            )
+            Text(
+                "File: ${vm.metricsFilePath()}",
+                color = Color(0xFF64748B),
+                style = MaterialTheme.typography.labelSmall,
+            )
+        }
+    }
+}
+
+@Composable
+private fun RecordScreen(vm: RecallViewModel, ready: Boolean, status: String) {
     val recording by vm.isRecording.collectAsState()
+    val ingesting by vm.isIngesting.collectAsState()
+    val stats by vm.stats.collectAsState()
+    val recentTimings = stats.filter { it.category == "timing" }.take(3)
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("Record up to 60 seconds, then ingest on device.", color = Color(0xFFCBD5E1))
-        Button(onClick = { vm.startRecording() }, enabled = ready && !recording) {
+        Text(
+            "Optimized for your CPU: more threads, batched embeddings, NNAPI when available.",
+            color = Color(0xFF64748B),
+            style = MaterialTheme.typography.bodySmall,
+        )
+        if (ingesting) {
+            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            Text(
+                status.ifBlank { "Ingesting…" },
+                color = Color(0xFFC4B5FD),
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
+        Button(onClick = { vm.startRecording() }, enabled = ready && !recording && !ingesting) {
             Text("Start recording")
         }
-        Button(onClick = { vm.stopRecordingAndIngest() }, enabled = ready && recording) {
-            Text("Stop & ingest")
+        Button(onClick = { vm.stopRecordingAndIngest() }, enabled = ready && recording && !ingesting) {
+            Text(if (ingesting) "Ingesting…" else "Stop & ingest")
+        }
+        if (recentTimings.isNotEmpty()) {
+            Spacer(Modifier.height(4.dp))
+            Text("Recent timings", color = Color(0xFFC4B5FD), style = MaterialTheme.typography.labelMedium)
+            recentTimings.forEach { entry ->
+                Text(
+                    "${entry.label}: ${entry.detail}",
+                    color = Color(0xFF94A3B8),
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+            Text(
+                "Full metrics → Setup tab → Performance stats",
+                color = Color(0xFF64748B),
+                style = MaterialTheme.typography.labelSmall,
+            )
         }
     }
 }
@@ -256,6 +358,8 @@ private fun MemoriesScreen(
                     }
                     if (m.summaryPreview.isNotBlank()) {
                         Text("Summary: ${m.summaryPreview}", color = Color(0xFF94A3B8), style = MaterialTheme.typography.bodySmall)
+                    } else if (m.hasAiSummary) {
+                        Text("AI summary available — tap to read", color = Color(0xFF94A3B8), style = MaterialTheme.typography.bodySmall)
                     }
                     if (m.tags.isNotEmpty()) {
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -316,6 +420,13 @@ private fun MemoryDetailScreen(
                     detail.summarySections.forEach { section ->
                         SummarySectionView(section)
                     }
+                }
+            }
+        } else if (!detail.summaryText.isNullOrBlank()) {
+            Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF312E81)), modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("AI Summary", color = Color(0xFFC4B5FD), style = MaterialTheme.typography.titleSmall)
+                    Text(detail.summaryText, color = Color(0xFFE2E8F0), style = MaterialTheme.typography.bodyMedium)
                 }
             }
         }

@@ -31,7 +31,7 @@ Java_ai_recallai_core_stt_WhisperNative_freeContext(JNIEnv *env, jobject thiz, j
     whisper_free((struct whisper_context *) context_ptr);
 }
 
-JNIEXPORT void JNICALL
+JNIEXPORT jboolean JNICALL
 Java_ai_recallai_core_stt_WhisperNative_fullTranscribe(
     JNIEnv *env, jobject thiz, jlong context_ptr, jint num_threads, jfloatArray audio_data) {
     UNUSED(thiz);
@@ -48,11 +48,16 @@ Java_ai_recallai_core_stt_WhisperNative_fullTranscribe(
     params.n_threads = num_threads;
     params.no_context = true;
     params.single_segment = false;
+    params.token_timestamps = false;
+    params.temperature = 0.0f;
+    params.temperature_inc = 0.0f;
 
-    if (whisper_full(ctx, params, audio, n_samples) != 0) {
-        LOGE("whisper_full failed");
+    const int rc = whisper_full(ctx, params, audio, n_samples);
+    if (rc != 0) {
+        LOGE("whisper_full failed with code %d (samples=%d)", rc, (int) n_samples);
     }
     (*env)->ReleaseFloatArrayElements(env, audio_data, audio, JNI_ABORT);
+    return rc == 0 ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT jint JNICALL

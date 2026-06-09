@@ -15,4 +15,7 @@ interface SegmentDao {
 
     @Query("SELECT * FROM segments WHERE id = :id LIMIT 1")
     suspend fun getById(id: Long): SegmentEntity?
+
+    @Query("DELETE FROM segments WHERE memoryId = :memoryId")
+    suspend fun deleteByMemory(memoryId: String): Int
 }

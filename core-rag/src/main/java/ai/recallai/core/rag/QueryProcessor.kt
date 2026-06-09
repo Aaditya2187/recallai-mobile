@@ -24,14 +24,6 @@ object QueryProcessor {
         return variants.toList()
     }
 
-    fun keywords(query: String): List<String> {
-        return query.lowercase()
-            .replace(Regex("[^a-z0-9\\s]"), " ")
-            .split(Regex("\\s+"))
-            .filter { it.length >= 3 && it !in STOP_WORDS }
-            .distinct()
-    }
-
     fun extractTopic(query: String): String? {
         val lower = query.lowercase()
         val markers = listOf(
@@ -48,6 +40,22 @@ object QueryProcessor {
             }
         }
         return null
+    }
+
+    fun keywords(query: String): List<String> {
+        return query.lowercase()
+            .replace(Regex("[^a-z0-9\\s]"), " ")
+            .split(Regex("\\s+"))
+            .filter { it.length >= 3 && it !in STOP_WORDS }
+            .distinct()
+    }
+
+    fun looksLikeSummaryQuery(query: String): Boolean {
+        val q = query.lowercase()
+        return listOf(
+            "summarize", "summary", "recap", "overview", "main points",
+            "what did i talk about", "what did i say", "what was discussed",
+        ).any { it in q }
     }
 
     fun averageVectors(vectors: List<FloatArray>): FloatArray {

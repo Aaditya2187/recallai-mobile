@@ -25,4 +25,10 @@ interface MemoryDao {
 
     @Query("UPDATE memories SET title = :title WHERE id = :id")
     suspend fun updateTitle(id: String, title: String): Int
+
+    @Query("UPDATE memories SET title = :title, tagsJson = :tagsJson WHERE id = :id")
+    suspend fun updateTitleAndTags(id: String, title: String, tagsJson: String?): Int
+
+    @Query("DELETE FROM memories WHERE id = :id")
+    suspend fun deleteById(id: String): Int
 }

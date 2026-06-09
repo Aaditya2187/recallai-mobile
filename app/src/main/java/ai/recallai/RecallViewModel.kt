@@ -1,15 +1,21 @@
 package ai.recallai
 
 import android.app.Application
+import android.content.pm.PackageManager
 import android.util.Log
+import androidx.core.content.ContextCompat
+import android.Manifest
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import ai.recallai.benchmark.BenchmarkLog
+import ai.recallai.benchmark.StatEntry
+import ai.recallai.core.rag.MemoryTagGenerator
 import ai.recallai.core.audio.WavRecorder
 import ai.recallai.core.store.entity.SegmentEntity
 import ai.recallai.models.ModelManifestParser
 import ai.recallai.ui.SummaryFormatter
 import ai.recallai.ui.SummarySection
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -30,6 +36,7 @@ data class MemoryUi(
     val summaryPreview: String,
     val tags: List<String>,
     val segmentCount: Int,
+    val hasAiSummary: Boolean,
 )
 
 data class SegmentUi(
@@ -44,6 +51,7 @@ data class MemoryDetailUi(
     val formattedDate: String,
     val tags: List<String>,
     val summarySections: List<SummarySection>,
+    val summaryText: String?,
     val transcript: String,
     val segments: List<SegmentUi>,
     val hasLlmSummary: Boolean,
@@ -75,6 +83,8 @@ class RecallViewModel(app: Application) : AndroidViewModel(app) {
     private val _isAsking = MutableStateFlow(false)
     val isAsking: StateFlow<Boolean> = _isAsking.asStateFlow()
 
+    val stats: StateFlow<List<StatEntry>> = BenchmarkLog.events
+
     private val _pendingAskQuery = MutableStateFlow("")
     val pendingAskQuery: StateFlow<String> = _pendingAskQuery.asStateFlow()
 
@@ -91,15 +101,38 @@ class RecallViewModel(app: Application) : AndroidViewModel(app) {
     private val _isRecording = MutableStateFlow(false)
     val isRecording: StateFlow<Boolean> = _isRecording.asStateFlow()
 
-    init {
-        _modelsReady.value = container.assetDownloader.isReady(manifest)
-        refreshMemories()
+    private val _isIngesting = MutableStateFlow(false)
+    val isIngesting: StateFlow<Boolean> = _isIngesting.asStateFlow()
+
+    private val _openMemoriesTab = MutableStateFlow(false)
+    val openMemoriesTab: StateFlow<Boolean> = _openMemoriesTab.asStateFlow()
+
+    fun consumeOpenMemoriesTab() {
+        _openMemoriesTab.value = false
     }
 
+    init {
+        _modelsReady.value = container.assetDownloader.isReady(manifest)
+        viewModelScope.launch(Dispatchers.IO) {
+            container.memoryStore.cleanupOrphanMemories()
+            refreshMemories()
+        }
+    }
+
+    fun hasMicPermission(): Boolean =
+        ContextCompat.checkSelfPermission(
+            getApplication(),
+            Manifest.permission.RECORD_AUDIO,
+        ) == PackageManager.PERMISSION_GRANTED
+
     fun refreshMemories() {
-        viewModelScope.launch {
-            val rows = container.db.memoryDao().listAll()
-            _memories.value = rows.map { m ->
+        viewModelScope.launch { refreshMemoriesNow() }
+    }
+
+    private suspend fun refreshMemoriesNow() {
+        val rows = withContext(Dispatchers.IO) { container.db.memoryDao().listAll() }
+        val ui = withContext(Dispatchers.IO) {
+            rows.map { m ->
                 val segments = container.db.segmentDao().byMemory(m.id)
                 val transcript = segments.joinToString(" ") { it.text.trim() }.trim()
                 val summarySections = SummaryFormatter.parse(m.summary)
@@ -114,10 +147,12 @@ class RecallViewModel(app: Application) : AndroidViewModel(app) {
                         ?.take(120) ?: m.summary?.take(120) ?: "",
                     tags = parseTags(m.tagsJson),
                     segmentCount = segments.size,
+                    hasAiSummary = !m.summary.isNullOrBlank(),
                 )
             }
-            _memoryDetail.value?.id?.let { openMemoryDetail(it) }
         }
+        _memories.value = ui
+        _memoryDetail.value?.id?.let { openMemoryDetail(it) }
     }
 
     fun openMemoryDetail(memoryId: String) {
@@ -131,6 +166,7 @@ class RecallViewModel(app: Application) : AndroidViewModel(app) {
                 formattedDate = formatDate(m.createdAt),
                 tags = parseTags(m.tagsJson),
                 summarySections = summarySections,
+                summaryText = m.summary?.trim()?.takeIf { it.isNotBlank() },
                 transcript = segments.joinToString("\n\n") { it.text.trim() }.trim(),
                 segments = segments.map { it.toUi() },
                 hasLlmSummary = !m.summary.isNullOrBlank(),
@@ -149,8 +185,9 @@ class RecallViewModel(app: Application) : AndroidViewModel(app) {
             _status.value = "Preparing Neo model (first time downloads ~1GB on Wi‑Fi)…"
             try {
                 runSummarize(memoryId, clearCacheFirst = false)
-                refreshMemories()
-                _status.value = "Summary ready"
+                refreshMemoriesNow()
+                openMemoryDetail(memoryId)
+                _status.value = "Summary ready — scroll down on memory detail"
             } catch (e: Throwable) {
                 val msg = e.message.orEmpty()
                 val retriable = msg.contains("dlopen", ignoreCase = true) ||
@@ -162,8 +199,9 @@ class RecallViewModel(app: Application) : AndroidViewModel(app) {
                     try {
                         _status.value = "Retrying Neo setup (cleared interrupted download)…"
                         runSummarize(memoryId, clearCacheFirst = true)
-                        refreshMemories()
-                        _status.value = "Summary ready"
+                        refreshMemoriesNow()
+                        openMemoryDetail(memoryId)
+                        _status.value = "Summary ready — scroll down on memory detail"
                         return@launch
                     } catch (retry: Throwable) {
                         Log.e(TAG, "summarize retry", retry)
@@ -229,7 +267,8 @@ class RecallViewModel(app: Application) : AndroidViewModel(app) {
                 container.releaseWhisper()
                 val text = segs.joinToString(" ") { it.text }
                 Log.i(TAG, "WHISPER_GATE transcript: $text")
-                _status.value = "Gate OK — ${segs.size} segments. See logcat tag RecallAI-STT"
+                BenchmarkLog.logMetric("stt", "whisper_gate", "${segs.size} segments — see RecallAI-STT for RTF")
+                _status.value = "Gate OK — ${segs.size} segments. See Stats below or logcat RecallAI-STT"
             } catch (e: Exception) {
                 _status.value = "Whisper gate failed: ${e.message}"
                 Log.e(TAG, "gate", e)
@@ -242,7 +281,11 @@ class RecallViewModel(app: Application) : AndroidViewModel(app) {
             _status.value = "Download models first"
             return
         }
-        if (_isRecording.value) return
+        if (_isRecording.value || _isIngesting.value) return
+        if (!hasMicPermission()) {
+            _status.value = "Microphone permission required — allow it in Settings → RecallAI"
+            return
+        }
         val out = File(
             container.recordingsDir,
             "rec_${SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())}.wav",
@@ -255,11 +298,16 @@ class RecallViewModel(app: Application) : AndroidViewModel(app) {
                 recorder.recordToFile(out)
             } catch (e: Exception) {
                 Log.e(TAG, "record", e)
+                withContext(Dispatchers.Main) {
+                    _isRecording.value = false
+                    _status.value = "Recording failed: ${e.message ?: "check microphone permission"}"
+                }
             }
         }
     }
 
     fun stopRecordingAndIngest() {
+        if (_isIngesting.value) return
         viewModelScope.launch {
             if (!_isRecording.value) {
                 _status.value = "Tap Record first"
@@ -269,23 +317,53 @@ class RecallViewModel(app: Application) : AndroidViewModel(app) {
             recordingJob?.join()
             recordingJob = null
             _isRecording.value = false
-            val out = recordingFile ?: return@launch
+            val out = recordingFile ?: run {
+                _status.value = "No recording file — try Record again"
+                return@launch
+            }
+            if (!out.exists() || out.length() <= 44) {
+                _status.value = "Recording empty — allow microphone and speak while recording"
+                return@launch
+            }
+            _isIngesting.value = true
             try {
-                _status.value = "Ingesting…"
+                _status.value = "Starting ingest…"
                 BenchmarkLog.logMemory(getApplication(), "ingest_start")
                 val id = withContext(Dispatchers.Default) {
                     val pipeline = container.ingestPipeline()
-                    val memoryId = pipeline.ingest(out)
+                    val memoryId = pipeline.ingest(
+                        wavFile = out,
+                        onProgress = { phase ->
+                            viewModelScope.launch(Dispatchers.Main.immediate) {
+                                _status.value = phase
+                            }
+                        },
+                        onTranscriptReady = {
+                            refreshMemoriesNow()
+                            withContext(Dispatchers.Main.immediate) {
+                                _status.value = "Transcript saved — open Memories tab"
+                                _openMemoriesTab.value = true
+                            }
+                        },
+                    )
                     container.releaseWhisper()
                     memoryId
                 }
                 BenchmarkLog.logMemory(getApplication(), "ingest_end")
-                _status.value = "Memory saved: $id"
-                refreshMemories()
+                refreshMemoriesNow()
+                _status.value = "Memory saved (${_memories.value.size} total) — see Memories tab"
+                _openMemoriesTab.value = true
                 enrichTitleAsync(id)
+            } catch (e: CancellationException) {
+                _status.value = "Ingest interrupted — check Memories tab anyway"
+                refreshMemoriesNow()
+                throw e
             } catch (e: Exception) {
-                _status.value = "Ingest failed: ${e.message}"
+                _status.value = "Ingest issue: ${e.message ?: e.javaClass.simpleName} — check Memories tab"
                 Log.e(TAG, "ingest", e)
+                refreshMemoriesNow()
+            } finally {
+                _isIngesting.value = false
             }
         }
     }
@@ -301,7 +379,7 @@ class RecallViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun askAboutMemory(title: String) {
-        queueAskQuery("What did I talk about in my recording titled \"$title\"?")
+        queueAskQuery("Summarize my recording titled \"$title\". Only use that recording.")
     }
 
     fun ask(query: String) {
@@ -316,7 +394,7 @@ class RecallViewModel(app: Application) : AndroidViewModel(app) {
                 var firstToken = true
                 val hits = withContext(Dispatchers.IO) {
                     container.memoryEmbeddingIndexer().backfillMissing()
-                    container.askPipeline().searchHits(query)
+                    container.askPipeline().search(query).hits
                 }
                 container.releaseEmbedder()
                 _status.value = "Loading Neo model…"
@@ -334,7 +412,7 @@ class RecallViewModel(app: Application) : AndroidViewModel(app) {
                             }
                             _askAnswer.value = partial.answer
                             _askSources.value = partial.sources.map { hit ->
-                                "[${hit.memoryTitle}] ${hit.segment.text.take(120)}"
+                                hit.segment.text.trim().take(140)
                             }
                         }
                     }
@@ -349,6 +427,18 @@ class RecallViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
     }
+
+    fun clearStats() {
+        BenchmarkLog.clear()
+    }
+
+    fun emitTestMetric() {
+        BenchmarkLog.logTestPing(getApplication())
+        _status.value = "Test metric logged — Logcat search: RecallAI"
+    }
+
+    fun metricsFilePath(): String =
+        BenchmarkLog.metricsFile(getApplication()).absolutePath
 
     fun freeStorageBytes(): Long {
         return getApplication<Application>().filesDir.usableSpace
@@ -372,7 +462,7 @@ class RecallViewModel(app: Application) : AndroidViewModel(app) {
         json?.trim()?.removeSurrounding("[", "]")
             ?.split(",")
             ?.map { it.trim().removeSurrounding("\"") }
-            ?.filter { it.isNotEmpty() }
+            ?.filter { it.isNotEmpty() && !MemoryTagGenerator.isPlaceholder(it) }
             ?: emptyList()
 
     private fun formatDate(ms: Long): String =

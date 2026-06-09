@@ -19,4 +19,7 @@ interface MemoryEmbeddingDao {
 
     @Query("SELECT memoryId FROM memory_embeddings")
     suspend fun indexedMemoryIds(): List<String>
+
+    @Query("DELETE FROM memory_embeddings WHERE memoryId = :memoryId")
+    suspend fun deleteByMemory(memoryId: String): Int
 }

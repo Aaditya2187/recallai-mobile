@@ -1,165 +1,126 @@
 package ai.recallai.core.llm
 
-
-
 import ai.recallai.core.store.RecallDatabase
-
+import android.util.Log
 import org.json.JSONArray
 
-
-
 /**
-
  * Post-ingest enrichment: LEAP-generated title, structured summary, and tags.
-
  */
-
 class MemoryEnricher(
-
     private val llm: LlmEngine,
-
     private val db: RecallDatabase,
-
 ) {
-
     suspend fun enrich(memoryId: String) {
-
         val rows = db.segmentDao().byMemory(memoryId)
-
-        val transcript = rows.joinToString("\n") { it.text }
-
+        val transcript = rows.joinToString(" ") { it.text.trim() }
         if (transcript.isBlank()) return
 
         llm.ensureLoaded()
 
-
-
         val system = """
+            Analyze this voice transcript. Reply in plain text only (no markdown).
 
-            You analyze voice transcripts. Reply in exactly this format (plain text, no markdown):
+            TITLE: <short descriptive title, max 6 words>
 
-            TITLE: <max 6 words>
-
-            TAGS: ["tag1","tag2","tag3"]
+            TAGS: ["topic1","topic2"]
 
             SUMMARY:
-
             Conversation Overview:
+            <2-3 sentences on what was discussed>
 
-            <one short paragraph>
-
-            Key Topics Discussed:
-
-            - topic
+            Key Topics:
+            - <topic>
 
             Action Items:
+            - <item or None>
 
-            - item or None
-
-            Decisions Made:
-
-            - decision or None
-
-            One-Line Takeaway:
-
+            Takeaway:
             <one sentence>
 
+            Use real topic words from the transcript for TAGS. Never write tag1, tag2, or placeholders.
         """.trimIndent()
 
         val raw = buildString {
-
             llm.generate(system, "Transcript:\n${transcript.take(4000)}").collect { append(it) }
-
         }.trim()
-
-        if (raw.isBlank()) return
-
-
-
-        val title = parseField(raw, "TITLE")
-
-            ?.lines()?.firstOrNull()?.take(80)?.ifBlank { null }
-
-            ?: db.memoryDao().getById(memoryId)?.title
-
-            ?: return
-
-        val tagsJson = parseTagsJson(parseField(raw, "TAGS"))
-
-        val summary = parseField(raw, "SUMMARY")?.ifBlank { null }
-
-
-
-        db.memoryDao().updateEnrichment(
-
-            id = memoryId,
-
-            title = title,
-
-            summary = summary,
-
-            sessionType = "voice",
-
-            tagsJson = tagsJson,
-
-        )
-
-    }
-
-
-
-    private fun parseField(raw: String, key: String): String? {
-
-        val marker = "$key:"
-
-        val start = raw.indexOf(marker, ignoreCase = true)
-
-        if (start < 0) return null
-
-        val after = raw.substring(start + marker.length).trimStart()
-
-        val nextKeys = listOf("TITLE:", "TAGS:", "SUMMARY:")
-
-            .filter { !it.equals(marker, ignoreCase = true) }
-
-            .map { it.lowercase() }
-
-        val end = nextKeys.map { after.lowercase().indexOf(it) }
-
-            .filter { it > 0 }
-
-            .minOrNull()
-
-        return if (end != null) after.substring(0, end).trim() else after.trim()
-
-    }
-
-
-
-    private fun parseTagsJson(raw: String?): String? {
-
-        if (raw.isNullOrBlank()) return null
-
-        val start = raw.indexOf('[')
-
-        val end = raw.lastIndexOf(']')
-
-        if (start < 0 || end <= start) return null
-
-        return try {
-
-            val arr = JSONArray(raw.substring(start, end + 1))
-
-            if (arr.length() == 0) null else arr.toString()
-
-        } catch (_: Exception) {
-
-            null
-
+        if (raw.isBlank()) {
+            Log.w(TAG, "LEAP returned empty enrichment for $memoryId")
+            return
         }
 
+        val memory = db.memoryDao().getById(memoryId)
+        val title = parseField(raw, "TITLE")
+            ?.lines()?.firstOrNull()?.trim()?.take(80)?.ifBlank { null }
+            ?: memory?.title
+            ?: return
+
+        val parsedTags = parseTagsJson(parseField(raw, "TAGS"))
+        val tagsJson = parsedTags ?: memory?.tagsJson
+        val summary = extractSummary(raw)
+
+        if (summary.isNullOrBlank()) {
+            Log.w(TAG, "Could not parse summary for $memoryId; storing raw response")
+        }
+
+        db.memoryDao().updateEnrichment(
+            id = memoryId,
+            title = title,
+            summary = summary ?: raw.take(2000),
+            sessionType = "voice",
+            tagsJson = tagsJson,
+        )
+        Log.i(TAG, "Enriched memory $memoryId title=\"$title\" summaryLen=${summary?.length ?: raw.length}")
     }
 
+    private fun extractSummary(raw: String): String? {
+        parseField(raw, "SUMMARY")?.trim()?.takeIf { it.length > 20 }?.let { return it }
+
+        val marker = Regex("SUMMARY\\s*:", RegexOption.IGNORE_CASE)
+        val match = marker.find(raw) ?: return null
+        val body = raw.substring(match.range.last + 1).trim()
+        return body.takeIf { it.length > 20 }
+    }
+
+    private fun parseField(raw: String, key: String): String? {
+        val marker = "$key:"
+        val start = raw.indexOf(marker, ignoreCase = true)
+        if (start < 0) return null
+        val after = raw.substring(start + marker.length).trimStart()
+        val nextKeys = listOf("TITLE:", "TAGS:", "SUMMARY:")
+            .filter { !it.equals(marker, ignoreCase = true) }
+            .map { it.lowercase() }
+        val end = nextKeys.map { after.lowercase().indexOf(it) }
+            .filter { it > 0 }
+            .minOrNull()
+        return if (end != null) after.substring(0, end).trim() else after.trim()
+    }
+
+    private fun parseTagsJson(raw: String?): String? {
+        if (raw.isNullOrBlank()) return null
+        val start = raw.indexOf('[')
+        val end = raw.lastIndexOf(']')
+        if (start < 0 || end <= start) return null
+        return try {
+            val arr = JSONArray(raw.substring(start, end + 1))
+            val tags = buildList {
+                for (i in 0 until arr.length()) {
+                    val tag = arr.optString(i).trim()
+                    if (tag.isNotBlank() && !isPlaceholderTag(tag)) {
+                        add(tag)
+                    }
+                }
+            }
+            if (tags.isEmpty()) null else JSONArray(tags).toString()
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun isPlaceholderTag(tag: String): Boolean =
+        tag.trim().matches(Regex("^tag\\d*$", RegexOption.IGNORE_CASE))
+
+    companion object {
+        private const val TAG = "MemoryEnricher"
+    }
 }
-
-

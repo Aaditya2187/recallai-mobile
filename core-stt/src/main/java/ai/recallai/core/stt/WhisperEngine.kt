@@ -28,24 +28,37 @@ class WhisperEngine {
         }
     }
 
-    fun transcribeWav(wavFile: File, numThreads: Int = 4): List<TranscriptSegment> {
-        require(contextPtr != 0L) { "Model not loaded" }
+    fun transcribeWav(wavFile: File, numThreads: Int = CpuThreads.forWhisper()): List<TranscriptSegment> {
         val pcm = read16kMonoPcm(wavFile)
-        val wallStart = System.nanoTime()
-        WhisperNative.fullTranscribe(contextPtr, numThreads, pcm)
-        val wallSec = (System.nanoTime() - wallStart) / 1e9
+        return transcribePcm(pcm, numThreads)
+    }
+
+    fun transcribePcm(pcm: FloatArray, numThreads: Int = CpuThreads.forWhisper()): List<TranscriptSegment> {
+        require(contextPtr != 0L) { "Model not loaded" }
         val audioSec = pcm.size / 16000.0
+        require(audioSec >= 0.5) {
+            "Recording too short (${"%.1f".format(audioSec)}s). Hold Record and speak for at least 1 second."
+        }
+        val wallStart = System.nanoTime()
+        val ok = WhisperNative.fullTranscribe(contextPtr, numThreads, pcm)
+        val wallMs = (System.nanoTime() - wallStart) / 1_000_000
+        val wallSec = wallMs / 1000.0
         val rtf = if (wallSec > 0) audioSec / wallSec else 0.0
         Log.i(TAG, "STT done: audio=${"%.1f".format(audioSec)}s wall=${"%.1f".format(wallSec)}s RTF=${"%.2f".format(rtf)}")
+        require(ok) { "Speech recognition failed. Try again with a quieter room or re-download models." }
 
         val count = WhisperNative.getSegmentCount(contextPtr)
-        return (0 until count).map { i ->
+        val segments = (0 until count).map { i ->
             TranscriptSegment(
                 startMs = WhisperNative.getSegmentStartMs(contextPtr, i),
                 endMs = WhisperNative.getSegmentEndMs(contextPtr, i),
                 text = WhisperNative.getSegmentText(contextPtr, i).trim(),
             )
         }.filter { it.text.isNotEmpty() }
+        require(segments.isNotEmpty()) {
+            "No speech detected. Check microphone permission and speak clearly while recording."
+        }
+        return segments
     }
 
     companion object {

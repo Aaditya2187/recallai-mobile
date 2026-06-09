@@ -27,6 +27,7 @@ dependencies {
     implementation(project(":core-embed"))
     implementation(project(":core-store"))
     implementation(project(":core-llm"))
+    implementation(project(":benchmark"))
     implementation(libs.androidx.room.runtime)
     implementation(libs.androidx.room.ktx)
 }

@@ -13,4 +13,7 @@ interface SegmentEmbeddingDao {
 
     @Query("SELECT * FROM segment_embeddings")
     suspend fun all(): List<SegmentEmbeddingEntity>
+
+    @Query("DELETE FROM segment_embeddings WHERE segmentId IN (:segmentIds)")
+    suspend fun deleteBySegmentIds(segmentIds: List<Long>): Int
 }
