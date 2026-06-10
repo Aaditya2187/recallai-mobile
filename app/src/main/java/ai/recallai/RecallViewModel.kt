@@ -454,8 +454,29 @@ class RecallViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun enrichTitleAsync(memoryId: String) {
-        // LEAP is heavy — user triggers summary manually from Memories to avoid post-ingest OOM/crash.
-        Log.d(TAG, "Memory $memoryId saved; open Memories to generate AI summary when ready")
+        if (!container.llm.isLoaded()) {
+            Log.d(TAG, "Memory $memoryId titled offline; LEAP title runs after first Ask Neo use")
+            return
+        }
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    container.releaseWhisper()
+                    container.releaseEmbedder()
+                    val updated = ai.recallai.core.llm.MemoryEnricher(container.llm, container.db)
+                        .generateTitleOnly(memoryId)
+                    if (updated) {
+                        container.memoryEmbeddingIndexer().indexMemory(memoryId)
+                    }
+                }
+                refreshMemoriesNow()
+                if (_memoryDetail.value?.id == memoryId) {
+                    openMemoryDetail(memoryId)
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "LLM title skipped for $memoryId — using offline title", e)
+            }
+        }
     }
 
     private fun parseTags(json: String?): List<String> =

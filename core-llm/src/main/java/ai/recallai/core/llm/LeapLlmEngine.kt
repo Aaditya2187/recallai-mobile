@@ -27,6 +27,8 @@ class LeapLlmEngine(
     )
     private var modelRunner: ModelRunner? = null
 
+    override fun isLoaded(): Boolean = modelRunner != null
+
     override suspend fun ensureLoaded(onProgress: ((Float) -> Unit)?) {
         withContext(Dispatchers.IO) {
             if (modelRunner != null) return@withContext

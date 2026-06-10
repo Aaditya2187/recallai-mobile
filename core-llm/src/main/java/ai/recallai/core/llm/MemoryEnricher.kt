@@ -11,6 +11,39 @@ class MemoryEnricher(
     private val llm: LlmEngine,
     private val db: RecallDatabase,
 ) {
+    /** Short LEAP call — title only (used after ingest when model is available). */
+    suspend fun generateTitleOnly(memoryId: String): Boolean {
+        val rows = db.segmentDao().byMemory(memoryId)
+        val transcript = rows.joinToString(" ") { it.text.trim() }
+        if (transcript.isBlank()) return false
+
+        llm.ensureLoaded()
+
+        val system = """
+            Name this voice memo. Reply with ONLY a short descriptive title (3–6 words).
+            Use the main topic, not the opening phrase. No quotes. No punctuation at the end.
+        """.trimIndent()
+
+        val raw = buildString {
+            llm.generate(system, "Transcript:\n${transcript.take(3500)}").collect { append(it) }
+        }.trim()
+            .lines()
+            .firstOrNull()
+            ?.trim()
+            ?.removePrefix("TITLE:")
+            ?.trim()
+            ?.removeSurrounding("\"")
+            ?.removeSurrounding("'")
+            ?.take(80)
+            ?: return false
+
+        if (raw.length < 3 || raw.contains('\n')) return false
+
+        db.memoryDao().updateTitle(memoryId, raw)
+        Log.i(TAG, "Title-only enrichment for $memoryId → \"$raw\"")
+        return true
+    }
+
     suspend fun enrich(memoryId: String) {
         val rows = db.segmentDao().byMemory(memoryId)
         val transcript = rows.joinToString(" ") { it.text.trim() }
